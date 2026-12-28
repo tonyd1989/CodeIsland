@@ -1803,7 +1803,8 @@ private func applyHookEvent(
             || AntigravityHookContract.stopWasInterrupted(event, sessionSource: stopSource)
         let waitingOnBackgroundWork = !wasInterrupted
             && facts.turnError == nil
-            && AntigravityHookContract.stopWaitsOnBackgroundWork(event, sessionSource: stopSource)
+            && (AntigravityHookContract.stopWaitsOnBackgroundWork(event, sessionSource: stopSource)
+                || event.rawJSON[OrcaOrchestration.waitingOnWorkersKey] as? Bool == true)
         let hasActiveSubagents = sessions[sessionId]?.subagents.values.contains {
             $0.status != .idle
         } == true
@@ -1894,6 +1895,15 @@ private func applyHookEvent(
             }
         }
     case "SessionStart":
+        // A session started over while its turn is still running (a resume, a
+        // restart after compaction — Orca does this mid-turn) must not fall
+        // back to idle: the card would read done while the work goes on. Carry
+        // the active state onto the rebuilt snapshot; an idle or new session
+        // still starts idle.
+        let priorStatus = sessions[sessionId]?.status
+        let priorTool = sessions[sessionId]?.currentTool
+        let priorToolDescription = sessions[sessionId]?.toolDescription
+        let priorToolUseId = sessions[sessionId]?.currentToolUseId
         // A link an AppState pass made (the split on switching to Show
         // separately, discovery) is on the card, not in the child's hooks:
         // the rebuild keeps it unless the hook names a parent itself.
@@ -1983,6 +1993,12 @@ private func applyHookEvent(
             sessions[sessionId]?.sessionTitle = sessionTitle
         }
         sessions[sessionId]?.parentSessionId = SubsessionRouter.parentCardId(in: event.rawJSON) ?? linkedParentId
+        if let priorStatus, priorStatus != .idle {
+            sessions[sessionId]?.status = priorStatus
+            sessions[sessionId]?.currentTool = priorTool
+            sessions[sessionId]?.toolDescription = priorToolDescription
+            sessions[sessionId]?.currentToolUseId = priorToolUseId
+        }
         if !isRemote {
             effects.append(.tryMonitorSession(sessionId: sessionId))
         }

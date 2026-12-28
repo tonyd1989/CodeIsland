@@ -781,6 +781,16 @@ public struct HookEvent {
         self.rawJSON = json
     }
 
+    /// A copy of this event carrying one more internal field in its payload.
+    /// Used to hand a fact the worker app learned (an Orca conversation's
+    /// workers are still running) to the pure reducer without re-routing the
+    /// event through the bridge.
+    public func withRawField(_ key: String, value: Any) -> HookEvent {
+        var json = rawJSON
+        json[key] = value
+        return HookEvent(json: json) ?? self
+    }
+
     /// The card a session id from a payload is filed under. Remote hosts get
     /// a namespace of their own, and Codex Desktop hooks, app-server
     /// notifications, rollout discovery and state-DB polling must all address

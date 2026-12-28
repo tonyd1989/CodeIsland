@@ -483,6 +483,12 @@ final class AppState {
     private let processMonitor = SessionProcessMonitor()
     /// Sessions in the grace period after their process exited, with that process.
     private var exitingSessions: [String: ProcessIdentity] = [:]
+    /// Claude cards held in `.running` because the Orca conversation behind
+    /// them still executes in dispatched worker sessions (OrcaOrchestration).
+    /// Their card settles to idle once Orca reports the workers done.
+    @ObservationIgnored var orcaWorkerWaitingSessions: Set<String> = []
+    /// One Orca-state read in flight at a time (the cleanup tick starts it).
+    @ObservationIgnored var orcaReconcileInFlight = false
     /// Sessions whose process tryMonitorSession is looking for by folder:
     /// one scan at a time per card, however many hooks it gets meanwhile.
     @ObservationIgnored
@@ -779,6 +785,9 @@ final class AppState {
     }
 
     func cleanupIdleSessions() {
+        // Orca conversations whose Claude turn ended while dispatched workers
+        // are still running: keep their cards honest about the running state.
+        reconcileOrcaOrchestrationIfNeeded()
         // 1. Verify monitored PIDs are still alive (DispatchSource can silently miss exits)
         //    Also kill orphaned processes (ppid <= 1, terminal closed but process survived).
         let sweep = processMonitor.sweep()
@@ -2215,7 +2224,21 @@ final class AppState {
         resolveOrphanPermissionsOnActivity(event)
         resolveToolUseIfCompleted(event)
 
-        let reduction = reduceHookEvent(sessions: &sessions, event: event, maxHistory: maxHistory,
+        // An Orca conversation can outlive its own Claude turn: a coordinator
+        // dispatches a worker (another Claude session, another card) and its
+        // turn stops while Orca keeps the conversation running. Ask Orca's
+        // journal whether workers are still executing and keep the card
+        // running instead of announcing a completion the conversation hasn't
+        // reached.
+        var reduceInput = event
+        if normalizedEventName == "Stop",
+           sessions[sessionId]?.source == "claude",
+           sessions[sessionId]?.termBundleId == OrcaOrchestration.bundleIdentifier,
+           OrcaOrchestration.isActive(claudeSessionId: sessionId) == true {
+            reduceInput = event.withRawField(OrcaOrchestration.waitingOnWorkersKey, value: true)
+            orcaWorkerWaitingSessions.insert(sessionId)
+        }
+        let reduction = reduceHookEvent(sessions: &sessions, event: reduceInput, maxHistory: maxHistory,
                                         replyCompletePlaceholder: L10n.shared["reply_complete_placeholder"])
         noteAntigravityToolCall(
             event,
